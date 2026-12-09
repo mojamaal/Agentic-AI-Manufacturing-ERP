@@ -1,0 +1,21 @@
+<?php
+require_once __DIR__ . '/../includes/bootstrap.php';
+require_permission('costing.view');
+
+$mos = mfg_fetch("SELECT mo.id, mo.mo_no, mo.status, mo.qty_planned, p.id AS pid, p.name style, c.business_name customer FROM manufacturing_orders mo JOIN products p ON p.id = mo.product_id LEFT JOIN customers c ON c.id = mo.customer_id WHERE mo.status IN ('completed','closed','in_progress') ORDER BY mo.id DESC");
+$rows = []; $byStyle = []; $byCust = [];
+foreach ($mos as $m) {
+    $c = mo_cost_summary((int) $m['id']); if ($c['actual_total'] <= 0) continue; $rows[] = $m + ['c' => $c];
+    if ($c['is_final']) { foreach ([[&$byStyle, $m['style']], [&$byCust, $m['customer'] ?: 'Stock']] as [&$arr, $k]) { $arr[$k] ??= ['rev' => 0, 'cost' => 0, 'units' => 0]; $arr[$k]['rev'] += $c['revenue']; $arr[$k]['cost'] += $c['actual_total']; $arr[$k]['units'] += $c['good_units']; } unset($arr); }
+}
+uasort($byStyle, fn($a, $b) => ($b['rev'] - $b['cost']) <=> ($a['rev'] - $a['cost']));
+$pageTitle = 'Profitability';
+require __DIR__ . '/../includes/header.php';
+page_header('Profitability', 'Which products and customers earn the most — based on actual manufacturing cost of completed orders.', '');
+nav_reports();
+?>
+<div class="grid grid-2 mb-4 mt-4"><div class="card flush"><div class="card-head" style="padding:16px 16px 0"><h3>By product (completed orders)</h3></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Product</th><th class="num">Pieces</th><th class="num">Revenue</th><th class="num">Cost</th><th class="num">Margin</th></tr></thead><tbody><?php foreach ($byStyle as $k => $s): $m = $s['rev'] - $s['cost']; ?><tr><td class="strong"><?= e($k) ?></td><td class="num"><?= number_format($s['units']) ?></td><td class="num"><?= format_money_short($s['rev']) ?></td><td class="num"><?= format_money_short($s['cost']) ?></td><td class="num"><span class="badge badge-<?= $m > 0 ? 'success' : 'error' ?>"><?= $s['rev'] ? round($m / $s['rev'] * 100, 1) : 0 ?>%</span> <?= format_money_short($m) ?></td></tr><?php endforeach; ?></tbody></table><?php if (!$byStyle) echo empty_state('trending-up', 'No completed orders yet'); ?></div></div>
+<div class="card flush"><div class="card-head" style="padding:16px 16px 0"><h3>By customer</h3></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Customer</th><th class="num">Revenue</th><th class="num">Cost</th><th class="num">Margin</th></tr></thead><tbody><?php foreach ($byCust as $k => $s): $m = $s['rev'] - $s['cost']; ?><tr><td class="strong"><?= e($k) ?></td><td class="num"><?= format_money_short($s['rev']) ?></td><td class="num"><?= format_money_short($s['cost']) ?></td><td class="num"><span class="badge badge-<?= $m > 0 ? 'success' : 'error' ?>"><?= $s['rev'] ? round($m / $s['rev'] * 100, 1) : 0 ?>%</span> <?= format_money_short($m) ?></td></tr><?php endforeach; ?></tbody></table></div></div></div>
+<div class="card flush"><div class="card-head" style="padding:16px 16px 0"><div><h3>Order-by-order cost</h3><div class="sub">Cost per piece and variance against plan</div></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th class="num">Pieces</th><th class="num">Planned / pc</th><th class="num">Actual / pc</th><th class="num">Variance</th><th class="num">Margin</th></tr></thead><tbody>
+<?php foreach ($rows as $r): $c = $r['c']; ?><tr><td class="strong"><a href="<?= e(app_url('/mfg/costing_view.php?id=' . $r['id'])) ?>"><?= e($r['mo_no']) ?></a><div class="cell-sub"><?= e($r['style']) ?> · <?= e($r['customer']) ?> · <?= $c['is_final'] ? 'actual' : 'in production' ?></div></td><td class="num"><?= number_format($c['is_final'] ? $c['good_units'] : $r['qty_planned']) ?></td><td class="num text-secondary"><?= format_money($c['unit_planned']) ?></td><td class="num strong"><?= format_money($c['unit_actual']) ?></td><td class="num <?= ($c['variance'] ?? 0) > 0 ? 'text-error' : 'text-success' ?>"><?= $c['variance'] === null ? '—' : format_money_short($c['variance']) ?></td><td class="num"><?= $c['revenue'] > 0 ? round($c['margin'] / $c['revenue'] * 100, 1) . '%' : '—' ?></td></tr><?php endforeach; ?></tbody></table></div></div>
+<?php require __DIR__ . '/../includes/footer.php'; ?>

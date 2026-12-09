@@ -1,0 +1,50 @@
+<?php
+require_once __DIR__ . '/../includes/bootstrap.php';
+require_permission('qc.inspect');
+
+$stage = input($_GET, 'stage', input($_POST, 'stage', 'inline')); if (!isset(qc_stages()[$stage])) $stage = 'inline';
+$moId = input_int($_GET, 'mo_id', input_int($_POST, 'mo_id'));
+$errors = [];
+if (is_post()) {
+    verify_csrf();
+    $lines = []; foreach ((array) ($_POST['li'] ?? []) as $lid => $q) $lines[(int) $lid] = ['inspected' => (int) ($q['i'] ?? 0), 'passed' => (int) ($q['p'] ?? 0)];
+    $defects = []; foreach ((array) ($_POST['df'] ?? []) as $k => $t) if ($t && (float) ($_POST['dq'][$k] ?? 0) > 0) $defects[] = ['defect_type_id' => (int) $t, 'qty' => (float) $_POST['dq'][$k], 'disposition' => $_POST['dd'][$k] ?? 'rework'];
+    $d = ['stage' => $stage, 'mo_id' => $moId ?: null, 'line_id' => input_int($_POST, 'line_id') ?: null, 'grn_id' => input_int($_POST, 'grn_id') ?: null, 'material_id' => input_int($_POST, 'material_id') ?: null, 'insp_date' => input_date($_POST, 'insp_date', app_today()),
+        'qty_inspected' => input_float($_POST, 'qty_inspected'), 'qty_passed' => input_float($_POST, 'qty_passed'), 'aql_level' => input($_POST, 'aql_level') ?: null, 'sample_size' => input_int($_POST, 'sample_size') ?: null, 'accept_no' => ($_POST['accept_no'] ?? '') !== '' ? input_int($_POST, 'accept_no') : null, 'notes' => input($_POST, 'notes'), 'approve' => input($_POST, 'approve_now') === '1'];
+    try { $id = inspection_create($d, $stage === 'final' || $stage === 'cutting' ? array_filter($lines, fn($l) => $l['inspected'] > 0) : [], $defects); flash('success', 'Inspection recorded.'); redirect('/mfg/inspection_view.php?id=' . $id); }
+    catch (RuntimeException $e) { $errors[] = $e->getMessage(); }
+}
+$mos = mfg_fetch("SELECT mo.id, mo.mo_no, p.name FROM manufacturing_orders mo JOIN products p ON p.id = mo.product_id WHERE mo.status IN ('released','in_progress','completed') ORDER BY mo.mo_no DESC");
+$lines = $moId ? mo_lines_full($moId) : [];
+$defTypes = mfg_fetch("SELECT * FROM defect_types WHERE is_active = 1 AND (stage = :s OR stage = 'all') ORDER BY name", [':s' => $stage]);
+$materials = mfg_fetch("SELECT id, name FROM products WHERE item_type = 'material' ORDER BY name"); $grns = mfg_fetch('SELECT g.id, g.grn_no, s.name FROM goods_receipts g JOIN suppliers s ON s.id = g.supplier_id ORDER BY g.id DESC LIMIT 40');
+$perLine = in_array($stage, ['final', 'cutting'], true) && $lines;
+$pageTitle = 'New inspection';
+require __DIR__ . '/../includes/header.php';
+page_header('New inspection', 'Record what was inspected, how many passed, and why the rest failed.', '<a class="btn btn-secondary" href="' . e(app_url('/mfg/quality.php')) . '">Cancel</a>', [['Quality control', '/mfg/quality.php'], ['New inspection', null]]);
+foreach ($errors as $err): ?><div class="alert alert-error"><?= icon('alert-circle', 18) ?><span><?= e($err) ?></span></div><?php endforeach; ?>
+<div class="option-cards mb-4"><?php foreach (qc_stages() as $k => [$l, $ic]): ?><a class="option-card" href="<?= e(query_with(['stage' => $k])) ?>" style="display:block"><span class="oc-body" style="<?= $stage === $k ? 'border-color:var(--primary);background:var(--primary-soft)' : '' ?>"><span class="oc-title"><?= icon($ic, 16) ?> <?= e($l) ?></span><span class="oc-desc"><?= ['material' => 'Incoming fabric & trims', 'cutting' => 'Cut pieces & patterns', 'inline' => 'During sewing, per line', 'final' => 'Finished garments, per size'][$k] ?></span></span></a><?php endforeach; ?></div>
+<form method="post" id="qcForm"><?= csrf_field() ?><input type="hidden" name="stage" value="<?= e($stage) ?>">
+  <div class="card mb-4"><div class="form-row">
+  <?php if ($stage === 'material'): ?><div class="form-group"><label>Material</label><select class="form-control" name="material_id" required><option value="">Select…</option><?php foreach ($materials as $m): ?><option value="<?= (int) $m['id'] ?>"><?= e($m['name']) ?></option><?php endforeach; ?></select></div><div class="form-group"><label>Goods receipt</label><select class="form-control" name="grn_id"><option value="">—</option><?php foreach ($grns as $g): ?><option value="<?= (int) $g['id'] ?>"><?= e($g['grn_no'] . ' · ' . $g['name']) ?></option><?php endforeach; ?></select></div>
+  <?php else: ?><div class="form-group" style="flex:2"><label>Manufacturing order</label><select class="form-control" name="mo_id" onchange="location.href='?stage=<?= e($stage) ?>&mo_id='+this.value" required><option value="">Select order…</option><?php foreach ($mos as $m): ?><option value="<?= (int) $m['id'] ?>" <?= $moId === (int) $m['id'] ? 'selected' : '' ?>><?= e($m['mo_no'] . ' · ' . $m['name']) ?></option><?php endforeach; ?></select></div>
+  <?php if ($stage === 'inline'): ?><div class="form-group"><label>Line</label><select class="form-control" name="line_id"><?= line_options(null) ?></select></div><?php endif; endif; ?>
+  <div class="form-group"><label>Date</label><input class="form-control" type="date" name="insp_date" value="<?= e(app_today()) ?>"></div></div>
+  <?php if (!$perLine): ?><div class="form-row"><div class="form-group"><label>Quantity inspected <?= $stage === 'material' ? '(metres / units)' : '(pieces)' ?></label><input class="form-control num-input" type="number" step="any" min="0" name="qty_inspected" id="qi" required></div><div class="form-group"><label>Passed</label><input class="form-control num-input" type="number" step="any" min="0" name="qty_passed" id="qp" required></div><div class="form-group"><label>Failed</label><input class="form-control num-input" id="qf" readonly></div><div class="form-group"><label>Pass rate</label><input class="form-control num-input" id="qr" readonly></div></div><?php endif; ?></div>
+  <?php if ($perLine): ?><div class="card flush mb-4"><div class="card-head" style="padding:16px 16px 0"><div><h3>Size-wise result</h3><div class="sub"><?= $stage === 'final' ? 'Only pieces that pass are released for packing once approved.' : 'Inspected and passed per size' ?></div></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Colour</th><th>Size</th><th class="num"><?= $stage === 'final' ? 'Finished, not yet approved' : 'Cut' ?></th><th style="width:130px">Inspected</th><th style="width:130px">Passed</th></tr></thead><tbody>
+  <?php foreach ($lines as $l): $avail = $stage === 'final' ? (int) $l['qty_finished'] - (int) $l['qty_qc'] : (int) $l['qty_cut']; ?><tr><td><?= e($l['colour']) ?></td><td class="strong"><?= e($l['size']) ?></td><td class="num"><?= number_format($avail) ?></td><td><input class="form-control num-input li-i" type="number" min="0" max="<?= max(0, $avail) ?>" name="li[<?= (int) $l['id'] ?>][i]"></td><td><input class="form-control num-input li-p" type="number" min="0" name="li[<?= (int) $l['id'] ?>][p]"></td></tr><?php endforeach; ?></tbody></table></div></div><?php endif; ?>
+  <div class="card flush mb-4"><div class="card-head" style="padding:16px 16px 0"><div><h3>Defects found</h3><div class="sub">What went wrong with the failed quantity, and what happens to those pieces</div></div></div><div class="table-wrap"><table class="data-table editor-table"><tbody id="dfBody"></tbody></table></div><div style="padding:12px 16px 16px"><button type="button" class="btn-add-row" id="addDf"><?= icon('plus', 14) ?> Add defect</button></div></div>
+  <?php if ($stage === 'final'): ?><div class="card mb-4"><h3>AQL sampling <span class="label-opt">(optional, for buyers that require it)</span></h3><div class="form-row mt-2"><div class="form-group"><label>AQL level</label><select class="form-control" name="aql_level"><option value="">None</option><option>1.5</option><option selected>2.5</option><option>4.0</option></select></div><div class="form-group"><label>Sample size</label><input class="form-control" type="number" name="sample_size"></div><div class="form-group"><label>Accept up to (defects)</label><input class="form-control" type="number" name="accept_no"></div></div></div><?php endif; ?>
+  <div class="card mb-4"><div class="form-group mb-0"><label>Notes</label><input class="form-control" name="notes" maxlength="255"></div></div>
+  <div class="action-bar"><span class="text-muted text-sm"><?php if (can('qc.approve')): ?><label class="check"><input type="checkbox" name="approve_now" value="1" checked> Approve immediately</label><?php else: ?>A quality manager approves before passed pieces move on.<?php endif; ?></span><button class="btn btn-primary btn-lg" type="submit"><?= icon('check', 16) ?> Save inspection</button></div>
+</form>
+<script>
+(function () {
+  const types = <?= js_json($defTypes) ?>, body = document.getElementById('dfBody');
+  const row = () => { const tr = document.createElement('tr'); tr.innerHTML = '<td><select class="form-control" name="df[]"><option value="">Defect type…</option>' + types.map(t => '<option value="' + t.id + '">' + CalitradeUI.esc(t.name) + '</option>').join('') + '</select></td><td style="width:120px"><input class="form-control num-input" type="number" step="any" min="0" name="dq[]" placeholder="Qty"></td><td style="width:200px"><select class="form-control" name="dd[]"><option value="rework">Send for rework</option><option value="reject">Reject / scrap</option><option value="return_supplier">Return to supplier</option><option value="accept">Accept as is</option></select></td><td style="width:44px"><button type="button" class="btn btn-ghost btn-sm">&times;</button></td>'; body.appendChild(tr); };
+  document.getElementById('addDf').addEventListener('click', row); body.addEventListener('click', e => { if (e.target.closest('button')) e.target.closest('tr').remove(); }); row();
+  const qi = document.getElementById('qi'), qp = document.getElementById('qp');
+  if (qi) { const u = () => { const i = parseFloat(qi.value) || 0, p = parseFloat(qp.value) || 0; document.getElementById('qf').value = Math.max(0, i - p); document.getElementById('qr').value = i ? (p / i * 100).toFixed(1) + '%' : ''; }; qi.addEventListener('input', u); qp.addEventListener('input', u); }
+})();
+</script>
+<?php require __DIR__ . '/../includes/footer.php'; ?>

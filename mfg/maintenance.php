@@ -1,0 +1,19 @@
+<?php
+require_once __DIR__ . '/../includes/bootstrap.php';
+require_permission('machines.view');
+
+$st = input($_GET, 'status');
+$w = '1=1'; if (in_array($st, ['reported', 'in_progress', 'resolved'], true)) $w .= " AND j.status = '$st'"; elseif ($st === 'open') $w .= " AND j.status <> 'resolved'";
+$jobs = mfg_fetch("SELECT j.*, m.code, m.name, pl.code AS line, u.full_name FROM machine_jobs j JOIN machines m ON m.id = j.machine_id LEFT JOIN production_lines pl ON pl.id = m.line_id LEFT JOIN users u ON u.id = j.reported_by WHERE $w ORDER BY j.status = 'resolved', j.id DESC LIMIT 120");
+$due = mfg_fetch("SELECT m.*, pl.code AS line FROM machines m LEFT JOIN production_lines pl ON pl.id = m.line_id WHERE m.status = 'operational' AND m.next_service_date <= DATE_ADD(CURDATE(), INTERVAL 14 DAY) ORDER BY m.next_service_date LIMIT 20");
+$dt = machine_downtime_summary(date('Y-m-d', strtotime('-30 days')), app_today());
+$pageTitle = 'Maintenance';
+require __DIR__ . '/../includes/header.php';
+page_header('Maintenance jobs', 'Breakdowns, repairs and preventive servicing — with downtime and cost per line.', '');
+nav_people();
+?>
+<div class="grid grid-3 mb-4"><div class="card"><div class="card-head"><h3>Downtime by line (30 days)</h3></div><?php $mx = max(1, ...array_map(fn($d) => (int) $d['minutes'], $dt ?: [['minutes' => 1]])); foreach ($dt as $d): ?><div class="hbar-row"><span class="strong"><?= e($d['line'] ?: 'Unassigned') ?></span><span class="hbar-track"><span class="hbar-fill" style="display:block;width:<?= round($d['minutes'] / $mx * 100) ?>%"></span></span><span class="hbar-val"><?= number_format($d['minutes']) ?>m</span></div><?php endforeach; if (!$dt) echo '<div class="text-muted text-sm">No downtime recorded.</div>'; ?></div>
+<div class="card" style="grid-column:span 2"><div class="card-head"><h3>Preventive service due (14 days)</h3></div><div class="list-rows"><?php foreach ($due as $m): ?><a href="<?= e(app_url('/mfg/machine_view.php?id=' . $m['id'])) ?>"><span><span class="strong"><?= e($m['code']) ?></span> <span class="text-muted"><?= e($m['name']) ?> · <?= e($m['line']) ?></span></span><span class="<?= $m['next_service_date'] < app_today() ? 'text-error' : 'text-secondary' ?>"><?= e(fmt_date($m['next_service_date'])) ?></span></a><?php endforeach; if (!$due) echo '<div class="text-muted text-sm">Nothing due.</div>'; ?></div></div></div>
+<div class="card flush"><div style="padding:16px 16px 0"><div class="chip-group"><?php foreach ([''=>'All','open'=>'Open','resolved'=>'Resolved'] as $k=>$l): ?><a class="chip <?= $st === $k ? 'active' : '' ?>" href="<?= e(query_with(['status' => $k ?: null])) ?>"><?= $l ?></a><?php endforeach; ?></div></div>
+<div class="table-wrap"><table class="data-table"><thead><tr><th>Job</th><th>Machine</th><th>Problem</th><th>Reported</th><th>Assigned</th><th class="num">Downtime</th><th class="num">Cost</th><th>Status</th></tr></thead><tbody><?php foreach ($jobs as $j): ?><tr><td class="mono-sm strong"><?= e($j['job_no']) ?> <span class="badge badge-<?= $j['kind'] === 'breakdown' ? 'error' : 'info' ?>"><?= $j['kind'] === 'breakdown' ? 'BD' : 'PM' ?></span></td><td><a class="link" href="<?= e(app_url('/mfg/machine_view.php?id=' . $j['machine_id'])) ?>"><?= e($j['code']) ?></a><div class="cell-sub"><?= e($j['line']) ?></div></td><td><?= e($j['problem']) ?></td><td class="nowrap"><?= e(fmt_datetime($j['reported_at'])) ?><div class="cell-sub"><?= e($j['full_name']) ?></div></td><td class="text-secondary"><?= e($j['assigned_to']) ?></td><td class="num"><?= $j['downtime_minutes'] ? $j['downtime_minutes'] . ' min' : '—' ?></td><td class="num"><?= $j['parts_cost'] + $j['labour_cost'] > 0 ? format_money($j['parts_cost'] + $j['labour_cost']) : '—' ?></td><td><?= status_badge($j['status']) ?></td></tr><?php endforeach; ?></tbody></table><?php if (!$jobs) echo empty_state('wrench', 'No jobs'); ?></div></div>
+<?php require __DIR__ . '/../includes/footer.php'; ?>

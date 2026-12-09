@@ -1,0 +1,13 @@
+# Local / generated
+uploads/*
+!uploads/.gitkeep
+*.log
+.env
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local secrets and dependencies
+config/ai.local.json
+memory-gateway/node_modules/

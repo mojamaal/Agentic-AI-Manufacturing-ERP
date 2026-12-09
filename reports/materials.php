@@ -1,0 +1,23 @@
+<?php
+require_once __DIR__ . '/../includes/bootstrap.php';
+require_permission('reports.view');
+
+$period = resolve_report_period('this_month'); $from = $period['from']; $to = $period['to'];
+$cons = mfg_fetch("SELECT m.id, m.code, m.name, m.base_unit, m.material_group, SUM(CASE WHEN h.kind='issue' THEN i.qty ELSE -i.qty END) AS used, SUM(CASE WHEN h.kind='issue' THEN i.qty*i.unit_cost ELSE -i.qty*i.unit_cost END) AS cost
+    FROM material_issue_items i JOIN material_issues h ON h.id = i.issue_id JOIN products m ON m.id = i.material_id WHERE h.issue_date BETWEEN :f AND :t GROUP BY m.id ORDER BY cost DESC", [':f' => $from, ':t' => $to]);
+$cuts = mfg_fetch("SELECT co.*, mo.mo_no, p.name style FROM cutting_orders co JOIN manufacturing_orders mo ON mo.id = co.mo_id JOIN products p ON p.id = mo.product_id WHERE co.status IN ('cut','transferred') AND co.cut_date BETWEEN :f AND :t ORDER BY co.cut_date DESC", [':f' => $from, ':t' => $to]);
+$planned = array_sum(array_column($cuts, 'planned_fabric')); $used = array_sum(array_column($cuts, 'consumed_fabric'));
+$thr = (float) setting('fabric_wastage_alert_pct', '3');
+$vals = mfg_fetch("SELECT p.material_group g, SUM((s.on_hand + s.quarantine) * p.avg_cost) v FROM stock s JOIN products p ON p.id = s.product_id WHERE p.item_type = 'material' GROUP BY p.material_group ORDER BY v DESC");
+$pageTitle = 'Materials report';
+require __DIR__ . '/../includes/header.php';
+page_header('Materials & wastage', 'What was consumed, what the BOM said it should be, and where fabric is being wasted.', '');
+nav_reports(); render_period_filter($period);
+$var = $used - $planned;
+?>
+<div class="grid grid-4 mb-4 mt-4"><?= kpi('Materials issued (net)', can('products.view_cost') ? format_money_short(array_sum(array_column($cons, 'cost'))) : '—', 'boxes', 'blue', count($cons) . ' materials') ?><?= kpi('Fabric planned', number_format($planned) . ' m', 'scroll', 'gray', 'From BOM incl. allowance') ?><?= kpi('Fabric used', number_format($used) . ' m', 'scissors', 'blue', count($cuts) . ' cutting orders') ?><?= kpi('Fabric variance', ($var > 0 ? '+' : '') . number_format($var) . ' m', 'percent', $planned && $var / $planned * 100 > $thr ? 'red' : 'green', $planned ? round($var / $planned * 100, 1) . '% vs plan' : '') ?></div>
+<div class="card flush mb-4"><div class="card-head" style="padding:16px 16px 0"><div><h3>Fabric wastage by cutting order</h3><div class="sub">Alert above +<?= $thr ?>% over plan</div></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Cutting</th><th>Order</th><th>Date</th><th class="num">Planned</th><th class="num">Used</th><th class="num">Variance</th><th>Status</th></tr></thead><tbody>
+<?php foreach ($cuts as $c): $v = (float) $c['consumed_fabric'] - (float) $c['planned_fabric']; $vp = $c['planned_fabric'] > 0 ? $v / (float) $c['planned_fabric'] * 100 : 0; ?><tr><td class="strong"><a href="<?= e(app_url('/mfg/cutting_view.php?id=' . $c['id'])) ?>"><?= e($c['co_no']) ?></a></td><td><?= e($c['mo_no']) ?><div class="cell-sub"><?= e($c['style']) ?></div></td><td><?= e(fmt_date($c['cut_date'])) ?></td><td class="num"><?= fmt_qty($c['planned_fabric']) ?> m</td><td class="num"><?= fmt_qty($c['consumed_fabric']) ?> m</td><td class="num <?= $v > 0 ? 'text-error' : 'text-success' ?>"><?= ($v > 0 ? '+' : '') . fmt_qty($v) ?> m</td><td><span class="badge badge-<?= $vp > $thr ? 'error' : ($vp > 0 ? 'warning' : 'success') ?>"><?= ($vp > 0 ? '+' : '') . round($vp, 1) ?>%</span></td></tr><?php endforeach; ?></tbody></table><?php if (!$cuts) echo empty_state('scissors', 'No cutting in this period'); ?></div></div>
+<div class="grid grid-2"><div class="card flush"><div class="card-head" style="padding:16px 16px 0"><h3>Consumption by material</h3></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Material</th><th class="num">Net used</th><th class="num">Cost</th></tr></thead><tbody><?php foreach ($cons as $c): ?><tr><td><?= sku_cell($c) ?></td><td class="num"><?= fmt_qty($c['used']) ?> <?= e($c['base_unit']) ?></td><td class="num"><?= can('products.view_cost') ? format_money($c['cost']) : '—' ?></td></tr><?php endforeach; ?></tbody></table></div></div>
+<div class="card"><div class="card-head"><h3>Stock value by material group</h3></div><?php $mx = max(1, ...array_map(fn($r) => (float) $r['v'], $vals ?: [['v' => 1]])); foreach ($vals as $v): ?><div class="hbar-row"><span class="strong"><?= e(ucfirst((string) $v['g'])) ?></span><span class="hbar-track"><span class="hbar-fill" style="display:block;width:<?= round($v['v'] / $mx * 100) ?>%"></span></span><span class="hbar-val"><?= format_money_short($v['v']) ?></span></div><?php endforeach; ?></div></div>
+<?php require __DIR__ . '/../includes/footer.php'; ?>
